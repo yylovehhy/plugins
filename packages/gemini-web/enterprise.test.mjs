@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test"
 import { Session, MODELS, pageTokens } from "./gemini.mjs"
 import { enterpriseModels, enterprisePage } from "./enterprise-page.mjs"
-import { _internal as I, cookiesOf } from "./index.mjs"
+import { WEB_LIMITS, _internal as I, cookiesOf } from "./index.mjs"
 
 const COOKIES = { "__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts1", NID: "nid" }
 const ACCOUNT = "someone@workspace.example"
@@ -31,6 +31,22 @@ test("a Workspace account's /app redirect is followed to enterprise.gemini.googl
   expect(g.calls[1]).toMatchObject({ host: "enterprise.gemini.google.com", path: "/", redirect: "manual" })
   expect(g.calls.filter((c) => c.host === "gemini.google.com" && c.path === "/app").length).toBe(1)
   expect(await s.isEnterprise()).toBe(true)
+})
+
+test("a request's reasoning_effort reaches the Enterprise call, and the page's own level is the default", async () => {
+  const seen = []
+  const workspace = {
+    models: async () => ({ "gemini-4-neon": { name: "Neon", effort: "high" } }),
+    chat: async (text, options) => { seen.push(options); return { text: "ok", reasoning: "" } },
+    page: async () => { throw new Error("not called") },
+  }
+  const p = I.createPlugin({ fetchImpl: enterpriseFetch(), browser: { profileRoot: () => "/root", signIn: async () => null, renew: async () => null }, workspace })
+  const client = await p.auth.loader(async () => ({ access: JSON.stringify({ cookies: COOKIES }), refresh: "/root/p", accountId: ACCOUNT }))
+  const ask = (body) => client.fetch(client.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
+  await ask({ model: "gemini-web/gemini-4-neon", messages: [{ role: "user", content: "ping" }], reasoning_effort: "xhigh" })
+  expect(seen[0].effort).toBe("xhigh")
+  await ask({ model: "gemini-web/gemini-4-neon", messages: [{ role: "user", content: "ping" }] })
+  expect(seen[1].effort).toBe("high")
 })
 
 test("an expired Workspace session's Enterprise redirect becomes moved and does not mark the account enterprise", async () => {
@@ -187,13 +203,18 @@ test("enterprisePage refuses missing identity and oversized prompts before launc
   await expect(enterprisePage("x".repeat(600_001), { account: ACCOUNT, profile: "/root/p", launch: () => { throw new Error("must not launch") } })).rejects.toMatchObject({ code: "context_length_exceeded" })
 })
 
+test("the published limits are the measured ones, not a guess", () => {
+  expect(WEB_LIMITS.context).toBe(166032)
+  expect(WEB_LIMITS.output).toBe(13538)
+})
+
 test("an Enterprise page's HTML yields the projectNumber and the resolvedModels list without a browser", () => {
   const data = {
     engineResourceDetails: { projectNumber: "123456789012" },
     modelConfigInfo: {
       resolvedModels: [
         { displayName: "Auto", label: "Auto" },
-        { modelId: "gemini-helium", displayName: "Gemini Helium", label: "Helium" },
+        { modelId: "gemini-helium", displayName: "Gemini Helium", label: "Helium", effortLevel: "high" },
         { modelId: "gemini-4-neon", displayName: "Gemini Neon", label: "Neon" },
         { modelId: "gemini-4-hydrogen-fast", displayName: "Gemini Hydrogen", label: "Hydrogen" },
         { modelId: "gemini-4-carbon", displayName: "Gemini Carbon", label: "Carbon" },
@@ -205,5 +226,7 @@ test("an Enterprise page's HTML yields the projectNumber and the resolvedModels 
   expect(t.project).toBe("123456789012")
   expect(Object.keys(t.models)).toEqual(["gemini-auto", "gemini-helium", "gemini-4-neon", "gemini-4-hydrogen-fast", "gemini-4-carbon"])
   expect(t.models["gemini-helium"].name).toBe("Helium")
+  expect(t.models["gemini-helium"].effort).toBe("high")
   expect(t.models["gemini-auto"].name).toBe("Auto")
+  expect(t.models["gemini-auto"].effort).toBeUndefined()
 })

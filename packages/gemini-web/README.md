@@ -120,6 +120,17 @@ No browser is opened for a reply. Consequences:
   older page-created task's `spec.scope` and cached for 6 hours;
 - frames the task sends as narration (role `model`, usage all zero) are not
   the answer; only real answer text is returned;
+- effort: each model's own `effortLevel` from the page HTML is the default and a
+  request's `reasoning_effort` overrides it; `minimal` is sent as `low` (the agent
+  ends with an upstream error on it) while other unknown strings pass through,
+  because the server accepts anything;
+- the task's long poll is reopened whenever the server closes it (about once a
+  minute), so answers that take minutes keep streaming; a turn that asks the
+  client to run a tool stops at once with `gemini_enterprise_tool` (plain HTTP
+  cannot run tools), and text already streamed comes back with `partial: true`;
+- models are published with the limits measured here - 166,032 prompt tokens
+  (590k characters, the plugin's own cap) and a 13,538-token completion - since
+  the Web app publishes no token limits at all;
 - the model list is normally read from the page HTML; the `enterpriseModels`
   picker menu read stays only as a fallback.
 
@@ -275,6 +286,9 @@ Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST，而是 `ai
 - cookies 每 10 分钟经 `RotateCookies` 轮换一次（和消费版 `generate()` 里的调用一样）；
 - 请求带上页面 HTML 里的 `x-server-token` 和浏览器的 client hints；CreateTask 也会带上工作区环境（skill 源、unauthorizedTools）和 a2ui catalog 列表，来自一个较早的页面创建的 task 的 `spec.scope`（缓存 6 小时）；
 - 带 role `model` 但 usage 全为 0 的帧是说明（narration），不是答案；只返回真正的回答文本；
+- effort：每个模型在页面 HTML 里的 `effortLevel` 是默认档，请求里的 `reasoning_effort` 优先；`minimal` 按 `low` 发送（上游对它直接报错结束），其它未知字符串原样透传（服务端不做校验）；
+- task 的长轮询被服务端关掉（约一分钟一次）时立刻重新打开，所以几分钟的长回答也能收完；这一轮要让客户端执行工具时，会立刻以 `gemini_enterprise_tool` 停下（直连 HTTP 不代跑工具），已经流回来的文本以 `partial: true` 返回而不是丢掉；
+- 模型对外公布的是这里实测的上限：提示词 166,032 tokens（59 万字符，也是插件自己的闸门）、单次回答 13,538 tokens——网页版本身不公布任何 token 上限；
 - 模型列表正常从页面 HTML 读；`enterpriseModels` 读选择器菜单只留作回退。
 ### 可选的 4 Neon 浏览器生成
 

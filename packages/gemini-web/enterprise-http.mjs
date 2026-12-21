@@ -105,6 +105,17 @@ function environmentParts(scope) {
   return parts
 }
 
+// The page's own effortLevel values work; unknown strings are accepted by the server but
+// "minimal" makes the agent end with "Error: Agent execution terminated due to error.",
+// so anything the request sends that we do not know is sent as the page's default instead.
+export const EFFORTS = ["low", "medium", "high", "xhigh"]
+export function normalizeEffort(effort, fallback = "high") {
+  const s = String(effort ?? "").trim().toLowerCase()
+  if (!s) return fallback
+  if (s === "minimal") return "low"
+  return s
+}
+
 // CreateTaskBidiStreamRequest: field 1 = CreateTaskRequest, field 7 = agent.
 export function encodeCreateTask(agentName, prompt, { modelId = null, effort = "high", timezone = "UTC", token, scope = null, catalogs = A2UI_CATALOG_URLS } = {}) {
   const suffix = agentName.split("/").pop() || "agent"
@@ -119,7 +130,7 @@ export function encodeCreateTask(agentName, prompt, { modelId = null, effort = "
   taskConfig.push(fMsg(7, content))
   if (modelId) {
     const modelParts = [fStr(1, modelId.startsWith("publishers/") ? modelId : `publishers/google/models/${modelId}`)]
-    if (effort) modelParts.push(fStr(3, effort))
+    if (effort) modelParts.push(fStr(3, normalizeEffort(effort)))
     modelParts.push(fVarint(5, 2)) // USER_SELECTED
     taskConfig.push(fMsg(15, modelParts))
   }
@@ -165,7 +176,16 @@ function partTexts(msg) {
   return texts
 }
 
-// A later step may send only its own thought: extend the previous one instead of overwriting it.
+// The agent can ask the client to run a tool: the payload then carries a call id and a tool name,
+// and no user-visible text. Scanning the ASCII runs in the protobuf is enough to name it.
+const TOOL_MARKERS = [/run_command/i, /execute_code/i, /tool_call/i, /function_call/i, /"toolName"/i, /(?:^|[^a-z])call_[0-9]{6,}/i]
+export function toolMark(b64) {
+  let s = ""
+  try { s = Buffer.from(b64, "base64").toString("latin1") } catch { return "" }
+  for (const re of TOOL_MARKERS) { const m = re.exec(s); if (m) return m[0].replace(/[^a-z0-9_]/gi, "") }
+  return ""
+}
+
 export function mergeThought(prev, next) {
   if (!next) return prev
   if (next.startsWith(prev)) return next
@@ -319,7 +339,7 @@ async function acquireSlot(key, signal) {
 // Retried only when nothing has been shown to the caller yet (no answer/thought sent downstream).
 const retryable = (e) => e?.retryable === true
 
-export async function enterpriseChat(prompt, { cookies, project, model = "gemini-auto", effort = "high", signal, onUpdate, fetchImpl = fetch, timezone, archive = true, serverToken = "", scope } = {}) {
+export async function enterpriseChat(prompt, { cookies, project, model = "gemini-auto", effort = "", signal, onUpdate, fetchImpl = fetch, timezone, archive = true, serverToken = "", scope } = {}) {
   if (!cookies?.SAPISID) throw signedOut("Gemini Enterprise 账号缺少 cookies。")
   if (prompt.length > MAX_PROMPT) throw fail("Prompt exceeds Gemini Web limit.", "context_length_exceeded", 413)
   signal?.throwIfAborted()
@@ -329,14 +349,17 @@ export async function enterpriseChat(prompt, { cookies, project, model = "gemini
     const track = (u) => { if (u && (u.text || u.reasoning)) emitted = true; onUpdate?.(u) }
     let env = scope
     if (env === undefined) {
-      try { env = await enterpriseScope({ cookies, project, fetchImpl, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) }) } catch (err) { signal?.throwIfAborted(); env = null }
+      for (let attempt = 0; attempt < 2 && !env; attempt++) {
+        try { env = await enterpriseScope({ cookies, project, fetchImpl, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) }) }
+        catch (err) { signal?.throwIfAborted(); debug("scope lookup failed", attempt + 1, String(err?.message ?? err).slice(0, 120)) }
+      }
     }
     debug("scope", env ? `${env.sources.length} skills, ${env.toolNames.length} tools` : "none")
     let lastError
     const backoffs = retryBackoffs()
     for (let attempt = 0; attempt < 1 + backoffs.length; attempt++) {
       if (attempt) await waitFor(pause(backoffs[attempt - 1]), signal)
-      try { return await run(prompt, { cookies, project, model, effort, signal, onUpdate: track, fetchImpl, timezone, archive, serverToken, scope: env }) }
+      try { return await run(prompt, { cookies, project, model, effort: normalizeEffort(effort), signal, onUpdate: track, fetchImpl, timezone, archive, serverToken, scope: env }) }
       catch (err) { lastError = err; if (emitted || !retryable(err)) throw err; debug("retry", attempt + 1, err?.message) }
     }
     throw lastError
@@ -389,13 +412,9 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
 
     // 3. long-poll GET streams the task events until the task settles
     {
-      const qs = new URLSearchParams({ gsessionid, VER: "8", RID: "rpc", SID: sid, AID: "0", CI: "0", TYPE: "xmlhttp", zx: zx(), t: "1" })
-      // identity keeps the Node IncomingMessage fallback (nodeRequestFetch) readable: it does not unzip.
-      const res = await fetchImpl(`${BIDI}?${qs}`, { method: "GET", signal: timeout(Math.max(1000, deadline - Date.now())), headers: h({ "accept-encoding": "identity" }) })
-      if (!res.ok) throw httpFail(res.status)
       const parser = new FrameParser()
       const decoder = new TextDecoder()
-      let answer = "", thought = "", sawRunning = false, done = false, succeeded = false, usage = null
+      let answer = "", thought = "", sawRunning = false, done = false, succeeded = false, usage = null, toolUse = ""
       const consume = (payload) => {
         if (payload && typeof payload === "object" && !Array.isArray(payload)) {
           const we = webChannelError(payload)
@@ -412,7 +431,14 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
         if (first === "stop" || first === "close") { done = true; return }
         if (first === "noop" || first === "c") return
         if (typeof first === "string") {
-          const frame = parseStream(Buffer.from(first, "base64"))
+          // Frames we do not understand must not break the turn: a tool request is exactly one.
+          let frame = null
+          try { frame = parseStream(Buffer.from(first, "base64")) } catch (err) { debug("unparsed frame", String(err?.message ?? err).slice(0, 60)) }
+          if (!frame) {
+            const mark = toolMark(first)
+            if (mark && !toolUse) { toolUse = mark; done = true; debug("tool call asked for", mark) }
+            return
+          }
           if (frame.taskName) taskName = frame.taskName
           debug("frame", JSON.stringify({ state: frame.taskState, role: frame.role, text: frame.text.slice(0, 60), thought: frame.thought.slice(0, 40), total: frame.usage?.total_tokens, narration: frame.isNarration, task: frame.taskName?.split("/").pop() }))
           if (frame.taskState === 2) sawRunning = true
@@ -426,16 +452,40 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
             onUpdate?.({ text: answer, reasoning: thought })
           }
           if (frame.usage && frame.usage.total_tokens > 0) usage = frame.usage
+          // A frame with no text of its own can still be the agent asking the client to run a
+          // tool (the page runs it and answers); over plain HTTP nobody does, so the task stalls.
+          if (!frame.text && !frame.thought && frame.role === null) {
+            const mark = toolMark(first)
+            if (mark && !toolUse) { toolUse = mark; done = true; debug("tool call asked for", mark) }
+          }
           if (frame.taskState === 1 && (sawRunning || answer)) { succeeded = true; done = true }
         }
       }
-      // for-await covers both a Web ReadableStream and the Node IncomingMessage fallback (no getReader there).
-      for await (const chunk of res.body) {
-        for (const payload of parser.feed(decoder.decode(chunk, { stream: true }))) consume(payload)
-        if (done) break
+      // The server closes a long poll after about a minute while the task keeps running, so the
+      // poll is opened again until the task settles or the deadline passes. for-await covers both a
+      // Web ReadableStream and the Node IncomingMessage fallback (no getReader there); identity
+      // keeps the fallback readable because it does not unzip.
+      let polls = 0
+      while (!done && Date.now() < deadline) {
+        polls += 1
+        const qs = new URLSearchParams({ gsessionid, VER: "8", RID: "rpc", SID: sid, AID: "0", CI: "0", TYPE: "xmlhttp", zx: zx(), t: "1" })
+        const res = await fetchImpl(`${BIDI}?${qs}`, { method: "GET", signal: timeout(Math.max(1000, deadline - Date.now())), headers: h({ "accept-encoding": "identity" }) })
+        if (!res.ok) throw httpFail(res.status)
+        for await (const chunk of res.body) {
+          for (const payload of parser.feed(decoder.decode(chunk, { stream: true }))) consume(payload)
+          if (done) break
+        }
+        if (!done) { debug("long poll closed, reconnecting", polls); await waitFor(pause(200), signal) }
       }
       for (const payload of parser.feed(decoder.decode())) consume(payload)
-      if (!succeeded) { const err = fail("Gemini Enterprise 的流在任务完成前结束了。", "gemini_enterprise_stream"); err.retryable = true; throw err }
+      if (!succeeded) {
+        // Anything already streamed back is still the model's own text: keep it rather than lose it.
+        if (answer.trim()) { debug("partial answer", answer.length, "chars; the task never reported completion"); return { text: answer, reasoning: thought, partial: true } }
+        if (toolUse) throw fail(`Gemini Enterprise 这一轮要让客户端执行工具（${toolUse}）；直连 HTTP 不代跑工具，所以任务会停在这里。请改写提示词让它直接作答，或改用页面模式。`, "gemini_enterprise_tool", 422)
+        const err = fail("Gemini Enterprise 的流在任务完成前结束了。", "gemini_enterprise_stream")
+        err.retryable = true
+        throw err
+      }
       if (!answer.trim()) throw fail("Gemini Enterprise 返回了空答案。", "gemini_enterprise_stream")
       debug("answer", answer.length, "chars, usage", JSON.stringify(usage))
       return { text: answer, reasoning: thought }

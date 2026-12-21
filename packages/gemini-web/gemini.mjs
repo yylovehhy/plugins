@@ -289,7 +289,7 @@ function pageModelTable(html) {
       const id = m?.modelId
       const slug = id ? String(id) : /^auto$/i.test(m?.displayName ?? "") ? "gemini-auto" : ""
       if (!slug) continue
-      table[slug] = { name: id ? String(m.displayName ?? m.label ?? id).replace(/^Gemini\s+/i, "") : "Auto" }
+      table[slug] = { name: id ? String(m.displayName ?? m.label ?? id).replace(/^Gemini\s+/i, "") : "Auto", ...(m?.effortLevel ? { effort: String(m.effortLevel) } : {}) }
     }
     return Object.keys(table).length ? table : null
   } catch (e) { if (process.env.GEMINI_WEB_ENTERPRISE_DEBUG) console.error("[pageModelTable]", e.message); return null }

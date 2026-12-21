@@ -28,8 +28,13 @@ async function askOnce(ask, prompt, { tools, onUpdate, signal } = {}) {
 }
 
 const json = (status, message, type) => new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
+// The Web app publishes no token limits at all, so these are the ones measured here on
+// 2026-12-21 through this plugin (see README): 590k characters of prompt came back as 166,032
+// prompt tokens, and the longest completion that finished inside the 300 s answer deadline was
+// 13,538 tokens. Publishing the measured values beats publishing a guess.
+export const WEB_LIMITS = { context: 166_032, output: 13_538 }
 // Expose text-only modalities so magpie does not look up similarly named Google API models on models.dev.
-const models = (table) => Object.fromEntries(Object.entries(table).map(([id, m]) => [id, { name: m.name, limit: { context: 128000, output: 32768 }, tool_call: true, reasoning: false, attachment: false, modalities: { input: ["text"], output: ["text"] } }]))
+const models = (table) => Object.fromEntries(Object.entries(table).map(([id, m]) => [id, { name: m.name, limit: { ...WEB_LIMITS }, tool_call: true, reasoning: true, attachment: false, ...(m.effort ? { effort: m.effort } : {}), modalities: { input: ["text"], output: ["text"] } }]))
 
 export function cookiesOf(auth) {
   if (!auth?.access || auth.access === ANONYMOUS) return null
@@ -248,12 +253,15 @@ export function createPlugin({
           }
           const prompt = flatten(body), id = "chatcmpl-" + Math.random().toString(36).slice(2), promptTokens = () => Math.ceil(prompt.length / 3)
           const tools = toolsOn(body)
+          // The page's own effortLevel is the default; a request may pick another level.
+          const asked = body.reasoning_effort ?? (body.reasoning && typeof body.reasoning === "object" ? body.reasoning.effort : "")
+          const effort = String(asked ?? "").trim() || m.effort || ""
           const ask = model === "gemini-neon" && s.signedIn && neonCdpURL
             ? (text, o) => neonPage(text, auth.accountId, { ...o, endpoint: neonCdpURL })
             : enterprise
               ? async (text, o) => {
                 s.rotateIfDue?.()
-                const call = () => workspace.chat(text, { cookies: s.cookies, project: s.tok?.project ?? "", serverToken: s.tok?.serverToken ?? "", model, signal: o.signal, onUpdate: o.onUpdate, fetchImpl })
+                const call = () => workspace.chat(text, { cookies: s.cookies, project: s.tok?.project ?? "", serverToken: s.tok?.serverToken ?? "", model, effort, signal: o.signal, onUpdate: o.onUpdate, fetchImpl })
                 try { return await call() }
                 catch (err) {
                   if (!err?.signIn || o.signal?.aborted) throw err

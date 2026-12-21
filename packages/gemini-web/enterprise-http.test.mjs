@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { A2UI_CATALOG_URLS, encodeCreateTask, enterpriseChat, fields, FrameParser, mergeThought, parseStream, sapisidHash, webChannelError } from "./enterprise-http.mjs"
+import { A2UI_CATALOG_URLS, encodeCreateTask, enterpriseChat, fields, FrameParser, mergeThought, normalizeEffort, parseStream, sapisidHash, toolMark, webChannelError } from "./enterprise-http.mjs"
 
 process.env.GEMINI_WEB_ENTERPRISE_MIN_GAP_MS = "0"
 process.env.GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS = "0,0"
@@ -55,6 +55,69 @@ test("encodeCreateTask carries the workspace environment (skills, tools) and the
   const p1 = fields(plain).find((f) => f.f === 1)
   const pcfg = fields(fields(p1.b).find((f) => f.f === 3).b).find((f) => f.f === 5)
   expect(fields(pcfg.b).some((f) => f.f === 2)).toBe(false)
+})
+
+const AGENT_VIEWS_ONE = { agentViews: [{ name: "projects/123456789012/locations/global/collections/default_collection/engines/global-gemini-enterprise/assistants/default_assistant/agents/i8ljmy4a-213537258180976902504" }] }
+
+function streamStub(polls) {
+  const enc = new TextEncoder()
+  const calls = []
+  let get = 0
+  const fetchImpl = async (url, init = {}) => {
+    const u = String(url)
+    calls.push({ url: u, init })
+    if (u.includes("listAvailableAgentViews")) return Response.json(AGENT_VIEWS_ONE)
+    if (init.method === "POST" && init.body === "count=0") return new Response(frame([0, ["c", "SID123", "", 8, 15, 30000]]), { headers: { "x-http-session-id": "GSES1" } })
+    if (init.method === "POST" && String(init.body).includes("req0___data__")) return new Response("[0,0,7]")
+    if (init.method === "POST" && u.includes("TYPE=terminate")) return new Response("")
+    if (init.method === "PATCH") return new Response("{}")
+    if (init.method === "GET" && u.includes("RID=rpc")) {
+      const text = polls[Math.min(get++, polls.length - 1)]
+      const bytes = enc.encode(text)
+      return new Response(new ReadableStream({ start(c) { c.enqueue(bytes); c.close() } }))
+    }
+    throw new Error("unexpected fetch " + u)
+  }
+  fetchImpl.gets = () => get
+  return { fetchImpl, calls }
+}
+
+test("a long poll that closes before the task settles is opened again", async () => {
+  const { fetchImpl } = streamStub([frame([1, ["noop"]]), frame([1, [T6]]) + frame([2, [T7]])])
+  const r = await enterpriseChat("hi", { cookies: COOKIES, project: "123456789012", fetchImpl })
+  expect(r.text).toBe("4")
+  expect(fetchImpl.gets()).toBe(2)
+})
+
+test("a tool request the client cannot run fails with a named error, and streamed text is kept", async () => {
+  const toolPayload = Buffer.from("\u0000call_17143427203745304233run_commandpython3", "utf8").toString("base64")
+  const { fetchImpl } = streamStub([frame([1, [toolPayload]])])
+  let err
+  try { await enterpriseChat("hi", { cookies: COOKIES, project: "123456789012", fetchImpl }) } catch (e) { err = e }
+  expect(err?.code).toBe("gemini_enterprise_tool")
+  expect(err?.message).toContain("run_command")
+  const partial = streamStub([frame([1, [T6]]), frame([1, ["stop"]])])
+  const r = await enterpriseChat("hi", { cookies: COOKIES, project: "123456789012", fetchImpl: partial.fetchImpl })
+  expect(r.text).toBe("4")
+  expect(r.partial).toBe(true)
+})
+
+test("toolMark names the tool rather than its call id", () => {
+  expect(toolMark(Buffer.from("xx call_17143427203745304233 run_command yy").toString("base64"))).toBe("run_command")
+  expect(toolMark(Buffer.from("nothing here").toString("base64"))).toBe("")
+})
+
+test("effort is normalised: minimal is not sent (the agent aborts on it), unknown levels pass", () => {
+  expect(normalizeEffort("minimal")).toBe("low")
+  expect(normalizeEffort("HIGH")).toBe("high")
+  expect(normalizeEffort("xhigh")).toBe("xhigh")
+  expect(normalizeEffort("")).toBe("high")
+  expect(normalizeEffort("", "medium")).toBe("medium")
+  const strings = []
+  const walk = (b) => { for (const f of fields(b)) { if (f.w === 2) { const s = Buffer.from(f.b).toString("utf8"); if (/^[\x20-\x7e]+$/.test(s)) strings.push(s); else try { walk(f.b) } catch {} } } }
+  walk(Buffer.from(encodeCreateTask(AGENT, "hi", { modelId: "gemini-4-neon", effort: "minimal" })))
+  expect(strings).toContain("low")
+  expect(strings).not.toContain("minimal")
 })
 
 test("mergeThought extends a thought across steps instead of overwriting it", () => {
