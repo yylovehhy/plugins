@@ -30,11 +30,38 @@ async function askOnce(ask, prompt, { tools, onUpdate, signal } = {}) {
 const json = (status, message, type) => new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
 // The Web app publishes no token limits at all, so these are the ones measured here on
 // 2026-12-21 through this plugin (see README): 590k characters of prompt came back as 166,032
-// prompt tokens, and the longest completion that finished inside the 300 s answer deadline was
-// 13,538 tokens. Publishing the measured values beats publishing a guess.
-export const WEB_LIMITS = { context: 166_032, output: 13_538 }
+// prompt tokens, and completions were measured up to 29,152 tokens (at the 600 s answer
+// deadline; 13,538 finished inside a 300 s one before). Publishing measured values beats a guess.
+export const WEB_LIMITS = { context: 166_032, output: 29_152 }
 // Expose text-only modalities so magpie does not look up similarly named Google API models on models.dev.
 const models = (table) => Object.fromEntries(Object.entries(table).map(([id, m]) => [id, { name: m.name, limit: { ...WEB_LIMITS }, tool_call: true, reasoning: true, attachment: false, ...(m.effort ? { effort: m.effort } : {}), modalities: { input: ["text"], output: ["text"] } }]))
+
+const MIME_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/heic": "heic", "application/pdf": "pdf", "text/plain": "txt", "text/markdown": "md", "text/csv": "csv", "application/json": "json" }
+const dataFile = (url, name, mime, index) => {
+  const m = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/.exec(String(url ?? ""))
+  if (!m) return null
+  const type = String(mime || m[1] || "application/octet-stream")
+  let bytes
+  try { bytes = m[2] ? Buffer.from(m[3], "base64") : Buffer.from(decodeURIComponent(m[3]), "utf8") } catch { return null }
+  if (!bytes.length) return null
+  const ext = MIME_EXT[type] ?? (type.split("/")[1] || "bin")
+  return { name: name || `file-${index}.${ext}`, mime: type, bytes }
+}
+// A data URL in an OpenAI-style message is a file for the task workspace; other URLs are left alone.
+function filesOf(body) {
+  const out = []
+  for (const msg of Array.isArray(body?.messages) ? body.messages : []) {
+    if (!Array.isArray(msg?.content)) continue
+    for (const part of msg.content) {
+      if (!part || typeof part !== "object") continue
+      const push = (f) => { if (f) out.push(f) }
+      if (part.type === "image_url") push(dataFile(part.image_url?.url ?? part.image_url, part.name, null, out.length + 1))
+      else if (part.type === "input_image") push(dataFile(part.image_url ?? part.url, part.name, null, out.length + 1))
+      else if (part.type === "file" || part.type === "input_file") push(dataFile(part.file?.file_data ?? part.file_data, part.file?.filename ?? part.name, part.file?.mime_type ?? part.mime_type, out.length + 1))
+    }
+  }
+  return out
+}
 
 export function cookiesOf(auth) {
   if (!auth?.access || auth.access === ANONYMOUS) return null
@@ -251,7 +278,11 @@ export function createPlugin({
             const why = unknown && unread.has(key) ? `没能读到这个账号的模型列表：${unread.get(key)}。插件知道的模型有` : "这个账号的 Gemini 网页版模型有"
             return json(404, `没有模型 ${model}。${why}：${Object.keys(unknown ? KNOWN : table).join("、")}。`, "model_not_found")
           }
-          const prompt = flatten(body), id = "chatcmpl-" + Math.random().toString(36).slice(2), promptTokens = () => Math.ceil(prompt.length / 3)
+          const files = filesOf(body)
+          if (files.length && !enterprise) return json(400, "这个账号走消费版 Gemini 网页版，附件只能随 Workspace（Enterprise）账号提交。", "unsupported_attachment")
+          const flat = flatten(body)
+          const prompt = files.length ? flat.replace(/\[(?:image|file) omitted: only text reaches this model\]/g, "") : flat
+          const id = "chatcmpl-" + Math.random().toString(36).slice(2), promptTokens = () => Math.ceil(prompt.length / 3)
           const tools = toolsOn(body)
           // The page's own effortLevel is the default; a request may pick another level.
           const asked = body.reasoning_effort ?? (body.reasoning && typeof body.reasoning === "object" ? body.reasoning.effort : "")
@@ -261,7 +292,7 @@ export function createPlugin({
             : enterprise
               ? async (text, o) => {
                 s.rotateIfDue?.()
-                const call = () => workspace.chat(text, { cookies: s.cookies, project: s.tok?.project ?? "", serverToken: s.tok?.serverToken ?? "", model, effort, signal: o.signal, onUpdate: o.onUpdate, fetchImpl })
+                const call = () => workspace.chat(text, { cookies: s.cookies, project: s.tok?.project ?? "", serverToken: s.tok?.serverToken ?? "", model, effort, files, signal: o.signal, onUpdate: o.onUpdate, fetchImpl })
                 try { return await call() }
                 catch (err) {
                   if (!err?.signIn || o.signal?.aborted) throw err

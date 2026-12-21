@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { A2UI_CATALOG_URLS, encodeCreateTask, enterpriseChat, fields, FrameParser, mergeThought, normalizeEffort, parseStream, sapisidHash, toolMark, webChannelError } from "./enterprise-http.mjs"
+import { A2UI_CATALOG_URLS, encodeCreateTask, enterpriseChat, enterpriseUpload, fields, FrameParser, mergeThought, normalizeEffort, parseStream, safeFileName, sapisidHash, toolMark, webChannelError } from "./enterprise-http.mjs"
 
 process.env.GEMINI_WEB_ENTERPRISE_MIN_GAP_MS = "0"
 process.env.GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS = "0,0"
@@ -81,6 +81,54 @@ function streamStub(polls) {
   fetchImpl.gets = () => get
   return { fetchImpl, calls }
 }
+
+test("an attachment is uploaded resumably and named in the chat prompt", async () => {
+  const enc = new TextEncoder()
+  const calls = []
+  let polls = 0
+  const hostTask = "projects/123456789012/locations/global/agents/i8ljmy4a-213537258180976902504/tasks/6904745361592185287"
+  const fetchImpl = async (url, init = {}) => {
+    const u = String(url)
+    calls.push({ url: u, init })
+    if (u.includes("listAvailableAgentViews")) return Response.json(AGENT_VIEWS_ONE)
+    if (u.includes(":upload") && init.method === "POST") return new Response("{}", { headers: { "x-goog-upload-url": "https://upload.example/session?upload_id=abc&upload_protocol=resumable" } })
+    if (u.startsWith("https://upload.example/session")) return new Response("")
+    if (init.method === "POST" && init.body === "count=0") return new Response(frame([0, ["c", "SID123", "", 8, 15, 30000]]), { headers: { "x-http-session-id": "GSES1" } })
+    if (init.method === "POST" && String(init.body).includes("req0___data__")) return new Response("[0,0,7]")
+    if (init.method === "POST" && u.includes("TYPE=terminate")) return new Response("")
+    if (init.method === "PATCH") return new Response("{}")
+    if (init.method === "GET" && u.includes("RID=rpc")) {
+      polls += 1
+      const text = polls === 1 ? frame([1, [TASKN]]) : frame([1, [T6]]) + frame([2, [T7]])
+      const bytes = enc.encode(text)
+      return new Response(new ReadableStream({ start(c) { c.enqueue(bytes); c.close() } }))
+    }
+    throw new Error("unexpected fetch " + u)
+  }
+  const file = { name: "red.png", mime: "image/png", bytes: Buffer.from("89504e470d0a1a0a", "hex") }
+  const r = await enterpriseChat("What colour is this image?", { cookies: COOKIES, project: "123456789012", fetchImpl, scope: null, files: [file] })
+  expect(r.text).toBe("4")
+  const start = calls.find((c) => c.url.includes(":upload") && c.init.method === "POST")
+  expect(start.url).toContain(hostTask + ":upload")
+  expect(start.init.headers["x-goog-upload-protocol"]).toBe("resumable")
+  expect(start.init.headers["x-goog-upload-command"]).toBe("start")
+  expect(start.init.headers["x-goog-upload-header-content-type"]).toBe("image/png")
+  expect(JSON.parse(start.init.body)).toEqual({ path: "/workspace/userdata/red.png" })
+  const put = calls.find((c) => c.init.method === "PUT")
+  expect(put.url).toContain("upload_id=abc")
+  expect(put.init.headers["x-goog-upload-command"]).toBe("upload, finalize")
+  expect(Buffer.from(put.init.body).toString("hex")).toBe("89504e470d0a1a0a")
+  const create = calls.filter((c) => String(c.init.body).includes("req0___data__")).pop()
+  const proto = Buffer.from(new URLSearchParams(create.init.body).get("req0___data__"), "base64")
+  expect(proto.toString("latin1")).toContain("[Task file: /workspace/userdata/red.png]")
+})
+
+test("enterpriseUpload validates the task and file name", async () => {
+  expect(safeFileName("../../etc/pa ss wd.png")).toBe("pa_ss_wd.png")
+  expect(safeFileName("")).toBe("file")
+  await expect(enterpriseUpload({ cookies: COOKIES, taskName: "not-a-task", name: "a.png", bytes: Buffer.from("x") })).rejects.toMatchObject({ code: "gemini_enterprise_upload" })
+  await expect(enterpriseUpload({ cookies: COOKIES, taskName: "projects/1/locations/global/agents/a/tasks/2", name: "a.png", bytes: Buffer.alloc(0) })).rejects.toMatchObject({ code: "gemini_enterprise_upload" })
+})
 
 test("GEMINI_WEB_ENTERPRISE_SCOPE=off skips the environment lookup and block", async () => {
   const previous = process.env.GEMINI_WEB_ENTERPRISE_SCOPE

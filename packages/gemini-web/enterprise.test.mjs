@@ -205,7 +205,7 @@ test("enterprisePage refuses missing identity and oversized prompts before launc
 
 test("the published limits are the measured ones, not a guess", () => {
   expect(WEB_LIMITS.context).toBe(166032)
-  expect(WEB_LIMITS.output).toBe(13538)
+  expect(WEB_LIMITS.output).toBe(29152)
 })
 
 test("an Enterprise page's HTML yields the projectNumber and the resolvedModels list without a browser", () => {
