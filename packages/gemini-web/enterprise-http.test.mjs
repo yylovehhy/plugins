@@ -130,23 +130,27 @@ test("enterpriseUpload validates the task and file name", async () => {
   await expect(enterpriseUpload({ cookies: COOKIES, taskName: "projects/1/locations/global/agents/a/tasks/2", name: "a.png", bytes: Buffer.alloc(0) })).rejects.toMatchObject({ code: "gemini_enterprise_upload" })
 })
 
-test("GEMINI_WEB_ENTERPRISE_SCOPE=off skips the environment lookup and block", async () => {
-  const previous = process.env.GEMINI_WEB_ENTERPRISE_SCOPE
-  try {
-    process.env.GEMINI_WEB_ENTERPRISE_SCOPE = "off"
-    const { fetchImpl, calls } = streamStub([frame([1, [T6]]) + frame([2, [T7]])])
-    let proto = null
-    const wrapped = async (url, init = {}) => { const b = String(init.body ?? ""); if (b.includes("req0___data__")) proto = Buffer.from(new URLSearchParams(b).get("req0___data__"), "base64"); return fetchImpl(url, init) }
-    const r = await enterpriseChat("hi", { cookies: COOKIES, project: "123456789012", fetchImpl: wrapped })
-    expect(r.text).toBe("4")
-    expect(calls.some((c) => c.url.includes("/tasks?"))).toBe(false)
-    const cfg = fields(fields(fields(proto).find((f) => f.f === 1).b).find((f) => f.f === 3).b).find((f) => f.f === 5)
-    expect(fields(cfg.b).some((f) => f.f === 2)).toBe(false)
-    expect(fields(cfg.b).some((f) => f.f === 7)).toBe(true)
-  } finally {
-    if (previous === undefined) delete process.env.GEMINI_WEB_ENTERPRISE_SCOPE
-    else process.env.GEMINI_WEB_ENTERPRISE_SCOPE = previous
+test("the workspace environment is read from the account and travels with the request", async () => {
+  const { fetchImpl, calls } = streamStub([frame([1, [T6]]) + frame([2, [T7]])])
+  const scopeProject = "999888777666"
+  const agentName = `projects/${scopeProject}/locations/global/agents/agent-scope`
+  const scope = { spec: { scope: { environment: { sources: [{ type: "SKILL_REGISTRY", source: "projects/sys1p-skills-prod/locations/global/skills/x", target: "./skills" }] }, unauthorizedTools: { toolNames: ["run_command"] } } } }
+  let proto = null
+  const wrapped = async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes("/tasks?")) return Response.json({ tasks: [{ name: agentName + "/tasks/1" }] })
+    if (u.endsWith("/tasks/1")) return Response.json(scope)
+    if (u.includes("listAvailableAgentViews")) return Response.json({ agentViews: [{ name: agentName }] })
+    const b = String(init.body ?? ""); if (b.includes("req0___data__")) proto = Buffer.from(new URLSearchParams(b).get("req0___data__"), "base64")
+    return fetchImpl(url, init)
   }
+  const r = await enterpriseChat("hi", { cookies: COOKIES, project: scopeProject, fetchImpl: wrapped })
+  expect(r.text).toBe("4")
+  expect(proto.toString("latin1")).toContain("skills/x")
+  const cfg = fields(fields(fields(proto).find((f) => f.f === 1).b).find((f) => f.f === 3).b).find((f) => f.f === 5)
+  expect(fields(cfg.b).some((f) => f.f === 2)).toBe(true)
+  expect(fields(cfg.b).some((f) => f.f === 7)).toBe(true)
+  expect(proto.toString("latin1")).toContain("run_command")
 })
 
 test("a long poll that closes before the task settles is opened again", async () => {

@@ -18,7 +18,7 @@ const API_CLIENT = "gemini-enterprise-next/1.0.0"
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"
 // Long generations keep the long poll alive for minutes; a 300 s deadline truncated them
 // (measured 13,538 tokens at ~60 tokens/s). 600 s doubles the room before the turn gives up.
-const ANSWER_WAIT = 600_000
+const ANSWER_WAIT = 1_200_000
 const fail = (message, code = "gemini_enterprise", status = 502) => new GeminiError(message, { code, status })
 const debug = (...a) => { if (process.env.GEMINI_WEB_ENTERPRISE_DEBUG) console.error("[gemini-web enterprise http]", ...a) }
 
@@ -408,8 +408,6 @@ const signedOut = (message) => new GeminiError(message, { code: "gemini_signed_o
 const lanes = new Map()
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 const MIN_GAP_MS = () => { const v = Number(process.env.GEMINI_WEB_ENTERPRISE_MIN_GAP_MS ?? 250); return Number.isFinite(v) && v >= 0 ? v : 250 }
-const scopeOff = () => /^(off|0|false|no)$/i.test(String(process.env.GEMINI_WEB_ENTERPRISE_SCOPE ?? ""))
-
 const retryBackoffs = () => (process.env.GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS ?? "1500,4000").split(",").map(Number).filter((n) => Number.isFinite(n) && n >= 0)
 
 async function acquireSlot(key, signal) {
@@ -439,10 +437,9 @@ export async function enterpriseChat(prompt, { cookies, project, model = "gemini
   try {
     let emitted = false
     const track = (u) => { if (u && (u.text || u.reasoning)) emitted = true; onUpdate?.(u) }
-    // The workspace environment (skills, tools) costs about 4 s of extra server-side work on a
-    // trivial prompt, because the model reads the skills first; GEMINI_WEB_ENTERPRISE_SCOPE=off
-    // leaves it out for chats that do not need skills.
-    let env = scope === undefined && scopeOff() ? null : scope
+    // The workspace environment (skills, tools) is read from the account and travels with the
+    // request, exactly as the web app sends it.
+    let env = scope
     if (env === undefined) {
       for (let attempt = 0; attempt < 2 && !env; attempt++) {
         try { env = await enterpriseScope({ cookies, project, fetchImpl, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) }) }
