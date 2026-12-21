@@ -318,6 +318,8 @@ const signedOut = (message) => new GeminiError(message, { code: "gemini_signed_o
 const lanes = new Map()
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 const MIN_GAP_MS = () => { const v = Number(process.env.GEMINI_WEB_ENTERPRISE_MIN_GAP_MS ?? 250); return Number.isFinite(v) && v >= 0 ? v : 250 }
+const scopeOff = () => /^(off|0|false|no)$/i.test(String(process.env.GEMINI_WEB_ENTERPRISE_SCOPE ?? ""))
+
 const retryBackoffs = () => (process.env.GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS ?? "1500,4000").split(",").map(Number).filter((n) => Number.isFinite(n) && n >= 0)
 
 async function acquireSlot(key, signal) {
@@ -347,7 +349,10 @@ export async function enterpriseChat(prompt, { cookies, project, model = "gemini
   try {
     let emitted = false
     const track = (u) => { if (u && (u.text || u.reasoning)) emitted = true; onUpdate?.(u) }
-    let env = scope
+    // The workspace environment (skills, tools) costs about 4 s of extra server-side work on a
+    // trivial prompt, because the model reads the skills first; GEMINI_WEB_ENTERPRISE_SCOPE=off
+    // leaves it out for chats that do not need skills.
+    let env = scope === undefined && scopeOff() ? null : scope
     if (env === undefined) {
       for (let attempt = 0; attempt < 2 && !env; attempt++) {
         try { env = await enterpriseScope({ cookies, project, fetchImpl, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) }) }

@@ -82,6 +82,25 @@ function streamStub(polls) {
   return { fetchImpl, calls }
 }
 
+test("GEMINI_WEB_ENTERPRISE_SCOPE=off skips the environment lookup and block", async () => {
+  const previous = process.env.GEMINI_WEB_ENTERPRISE_SCOPE
+  try {
+    process.env.GEMINI_WEB_ENTERPRISE_SCOPE = "off"
+    const { fetchImpl, calls } = streamStub([frame([1, [T6]]) + frame([2, [T7]])])
+    let proto = null
+    const wrapped = async (url, init = {}) => { const b = String(init.body ?? ""); if (b.includes("req0___data__")) proto = Buffer.from(new URLSearchParams(b).get("req0___data__"), "base64"); return fetchImpl(url, init) }
+    const r = await enterpriseChat("hi", { cookies: COOKIES, project: "123456789012", fetchImpl: wrapped })
+    expect(r.text).toBe("4")
+    expect(calls.some((c) => c.url.includes("/tasks?"))).toBe(false)
+    const cfg = fields(fields(fields(proto).find((f) => f.f === 1).b).find((f) => f.f === 3).b).find((f) => f.f === 5)
+    expect(fields(cfg.b).some((f) => f.f === 2)).toBe(false)
+    expect(fields(cfg.b).some((f) => f.f === 7)).toBe(true)
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_WEB_ENTERPRISE_SCOPE
+    else process.env.GEMINI_WEB_ENTERPRISE_SCOPE = previous
+  }
+})
+
 test("a long poll that closes before the task settles is opened again", async () => {
   const { fetchImpl } = streamStub([frame([1, ["noop"]]), frame([1, [T6]]) + frame([2, [T7]])])
   const r = await enterpriseChat("hi", { cookies: COOKIES, project: "123456789012", fetchImpl })
