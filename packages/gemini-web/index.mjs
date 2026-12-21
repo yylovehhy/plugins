@@ -32,7 +32,12 @@ const json = (status, message, type) => new Response(JSON.stringify({ error: { m
 // 2026-12-21 through this plugin (see README): 590k characters of prompt came back as 166,032
 // prompt tokens, and completions were measured up to 29,152 tokens (at the 600 s answer
 // deadline; 13,538 finished inside a 300 s one before). Publishing measured values beats a guess.
-export const WEB_LIMITS = { context: 317_960, output: 43_255 }
+// Measured ceilings: English filler is read in full at 1,520,000 characters (317,960 prompt
+// tokens) and refused at 1,545,000; dense Chinese is refused at 600,000 characters. The
+// published numbers stay below that (about 80% of the context, and an output that finishes
+// well inside the 1200 s answer deadline) so a tokenizer that counts denser than the filler
+// does not walk into the hard abort, and so one turn does not occupy the account for minutes.
+export const WEB_LIMITS = { context: 262_144, output: 40_000 }
 // Expose text-only modalities so magpie does not look up similarly named Google API models on models.dev.
 const models = (table) => Object.fromEntries(Object.entries(table).map(([id, m]) => [id, { name: m.name, limit: { ...WEB_LIMITS }, tool_call: true, reasoning: true, attachment: false, ...(m.effort ? { effort: m.effort } : {}), modalities: { input: ["text"], output: ["text"] } }]))
 

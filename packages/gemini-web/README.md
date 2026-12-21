@@ -129,13 +129,14 @@ No browser is opened for a reply. Consequences:
   client to run a tool stops at once with `gemini_enterprise_tool` (plain HTTP
   cannot run tools), and text already streamed comes back with `partial: true`;
 
-- models are published with the limits measured here - 317,960 prompt tokens
-  (1.52M characters were read in full; the plugin's own cap is 1.5M) and a
-  43,255-token completion (854 s at about 50 tokens/s; the answer deadline is
-  1200 s) - since the Web app publishes no token limits at all. The ceiling is the
-  content (~320k tokens), not a character count: a dense Chinese prompt is refused
-  at 600k characters, and an oversized turn comes back as the transport text
-  "Agent execution terminated", which the plugin reports as `context_length_exceeded`;
+- models are published with limits measured here: 262,144 prompt tokens and
+  40,000 output tokens (the answer deadline is 1200 s). The measured ceilings are
+  higher - 1.52M characters (317,960 prompt tokens) were read in full and a
+  40,000-word answer reached 43,255 completion tokens in 854 s, about 50 tokens/s -
+  but the published numbers keep room: the ceiling is the content (~320k tokens),
+  not a character count (a dense Chinese prompt is refused at 600k characters), and
+  an oversized turn comes back as the transport text "Agent execution terminated",
+  which the plugin reports as `context_length_exceeded`;
 - a message part whose `image_url`/`file_data` is a data URL is uploaded into a
   task workspace first (`{task}:upload`, resumable `X-Goog-Upload-*` then a `PUT`),
   and the prompt names it as `[Task file: /workspace/userdata/<name>]`; consumer
@@ -297,7 +298,7 @@ Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST，而是 `ai
 - 带 role `model` 但 usage 全为 0 的帧是说明（narration），不是答案；只返回真正的回答文本；
 - effort：每个模型在页面 HTML 里的 `effortLevel` 是默认档，请求里的 `reasoning_effort` 优先；`minimal` 按 `low` 发送（上游对它直接报错结束），其它未知字符串原样透传（服务端不做校验）；
 - task 的长轮询被服务端关掉（约一分钟一次）时立刻重新打开，所以几分钟的长回答也能收完；这一轮要让客户端执行工具时，会立刻以 `gemini_enterprise_tool` 停下（直连 HTTP 不代跑工具），已经流回来的文本以 `partial: true` 返回而不是丢掉；
-- 模型对外公布的是这里实测的上限：提示词 317,960 tokens（152 万字符能完整读完，插件闸门 150 万字符）、单次回答 43,255 tokens（854 秒，约 50 tokens/秒；回答时限 1200 秒）——网页版本身不公布任何 token 上限。真正的天花板是内容规模（约 32 万 tokens）而不是字符数：中文密集文本 60 万字符就会被拒，超限时 agent 会把传输错误当答案返回，插件按 `context_length_exceeded` 报错；
+- 对外公布的是这里实测后留了余量的额度：提示词 262,144 tokens、单次回答 40,000 tokens（回答时限 1200 秒）。实测天花板更高——152 万字符（317,960 tokens）能完整读完，40000 词长回答在 854 秒里产出 43,255 tokens（约 50 tokens/秒）——但真实上限取决于内容规模（约 32 万 tokens）而不是字符数（中文密集文本 60 万字符就被拒），留余量避免撞上服务端中止；超限时 agent 会把传输错误当答案返回，插件按 `context_length_exceeded` 报错；
 - 消息里 `image_url`/`file_data` 是 data URL 的图片或文件，会先上传进任务 workspace（`{task}:upload`，可续传 `X-Goog-Upload-*` 后 `PUT`），提示词里以 `[Task file: /workspace/userdata/<name>]` 引用；消费版账号会得到明确的 `unsupported_attachment` 错误；
 - 模型列表正常从页面 HTML 读；`enterpriseModels` 读选择器菜单只留作回退。
 ### 可选的 4 Neon 浏览器生成
