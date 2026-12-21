@@ -200,12 +200,12 @@ test("enterprisePage: types the prompt into the composer, sends it and reads the
 
 test("enterprisePage refuses missing identity and oversized prompts before launching anything", async () => {
   await expect(enterprisePage("ping", { profile: "/root/p", launch: () => { throw new Error("must not launch") } })).rejects.toThrow("identity")
-  await expect(enterprisePage("x".repeat(600_001), { account: ACCOUNT, profile: "/root/p", launch: () => { throw new Error("must not launch") } })).rejects.toMatchObject({ code: "context_length_exceeded" })
+  await expect(enterprisePage("x".repeat(1_500_001), { account: ACCOUNT, profile: "/root/p", launch: () => { throw new Error("must not launch") } })).rejects.toMatchObject({ code: "context_length_exceeded" })
 })
 
 test("the published limits are the measured ones, not a guess", () => {
-  expect(WEB_LIMITS.context).toBe(166032)
-  expect(WEB_LIMITS.output).toBe(29152)
+  expect(WEB_LIMITS.context).toBe(317960)
+  expect(WEB_LIMITS.output).toBe(43255)
 })
 
 test("an Enterprise page's HTML yields the projectNumber and the resolvedModels list without a browser", () => {

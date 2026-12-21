@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { A2UI_CATALOG_URLS, encodeCreateTask, enterpriseChat, enterpriseUpload, fields, FrameParser, mergeThought, normalizeEffort, parseStream, safeFileName, sapisidHash, toolMark, webChannelError } from "./enterprise-http.mjs"
+import { A2UI_CATALOG_URLS, encodeCreateTask, enterpriseChat, enterpriseUpload, fields, FrameParser, mergeThought, normalizeEffort, parseStream, safeFileName, sapisidHash, serverAborted, toolMark, webChannelError } from "./enterprise-http.mjs"
 
 process.env.GEMINI_WEB_ENTERPRISE_MIN_GAP_MS = "0"
 process.env.GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS = "0,0"
@@ -312,6 +312,13 @@ test("a 429 before any output is retried with backoff and the next attempt answe
   const r = await enterpriseChat("hi", { cookies: COOKIES, project: "123456789012", fetchImpl })
   expect(r.text).toBe("4")
   expect(calls.filter((c) => c.init.body === "count=0").length).toBe(2)
+})
+
+test("a transport error written as the answer is not handed back as one", () => {
+  expect(serverAborted("Error: Agent execution terminated due to error.")).toBe(true)
+  expect(serverAborted("  Error: Agent execution terminated")).toBe(true)
+  expect(serverAborted("The answer is 4")).toBe(false)
+  expect(serverAborted("")).toBe(false)
 })
 
 test("webChannelError reads a __sm__ error payload and ignores normal frames", () => {

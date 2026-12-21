@@ -32,7 +32,7 @@ const json = (status, message, type) => new Response(JSON.stringify({ error: { m
 // 2026-12-21 through this plugin (see README): 590k characters of prompt came back as 166,032
 // prompt tokens, and completions were measured up to 29,152 tokens (at the 600 s answer
 // deadline; 13,538 finished inside a 300 s one before). Publishing measured values beats a guess.
-export const WEB_LIMITS = { context: 166_032, output: 29_152 }
+export const WEB_LIMITS = { context: 317_960, output: 43_255 }
 // Expose text-only modalities so magpie does not look up similarly named Google API models on models.dev.
 const models = (table) => Object.fromEntries(Object.entries(table).map(([id, m]) => [id, { name: m.name, limit: { ...WEB_LIMITS }, tool_call: true, reasoning: true, attachment: false, ...(m.effort ? { effort: m.effort } : {}), modalities: { input: ["text"], output: ["text"] } }]))
 

@@ -185,6 +185,10 @@ function partTexts(msg) {
 // The agent can ask the client to run a tool: the payload then carries a call id and a tool name,
 // and no user-visible text. Scanning the ASCII runs in the protobuf is enough to name it.
 const TOOL_MARKERS = [/run_command/i, /execute_code/i, /tool_call/i, /function_call/i, /"toolName"/i, /(?:^|[^a-z])call_[0-9]{6,}/i]
+// When an agent runs past its own limits the server ends the run and the *text* of the turn is
+// this transport error: it must not be handed back to the client as if it were the answer.
+export const serverAborted = (text) => /^Error: Agent execution terminated/i.test(String(text ?? "").trim())
+
 export function toolMark(b64) {
   let s = ""
   try { s = Buffer.from(b64, "base64").toString("latin1") } catch { return "" }
@@ -592,6 +596,7 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
         if (!done) { debug("long poll closed, reconnecting", polls); await waitFor(pause(200), signal) }
       }
       for (const payload of parser.feed(decoder.decode())) consume(payload)
+      if (serverAborted(answer)) throw fail("Gemini Enterprise 的 agent 在读请求时被服务端中止（请求超出该 agent 的上下文）。请压缩上下文后再试。", "context_length_exceeded", 413)
       if (!succeeded) {
         // Anything already streamed back is still the model's own text: keep it rather than lose it.
         if (answer.trim()) { debug("partial answer", answer.length, "chars; the task never reported completion"); return { text: answer, reasoning: thought, partial: true } }
